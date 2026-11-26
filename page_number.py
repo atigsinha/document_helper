@@ -5,10 +5,18 @@ from pathlib import Path
 from pypdf import PdfReader, PdfWriter
 from reportlab.pdfgen import canvas
 
-FONT = "Helvetica"
-FONT_SIZE = 11
-MARGIN_RIGHT = 36   # points from right edge (72 = 1 inch)
-MARGIN_TOP = 30     # points from top edge
+# Dropdown label -> built-in PDF font (no font files needed)
+FONTS = {
+    "Times New Roman": "Times-Roman",
+    "Times New Roman (Bold)": "Times-Bold",
+    "Arial / Helvetica": "Helvetica",
+    "Arial / Helvetica (Bold)": "Helvetica-Bold",
+    "Courier New": "Courier",
+}
+DEFAULT_FONT = "Times New Roman"
+DEFAULT_SIZE = "24"
+DEFAULT_MARGIN_RIGHT = "40"
+DEFAULT_MARGIN_TOP = "40"
 
 
 def parse_skip(spec, total):
@@ -40,17 +48,18 @@ def parse_skip(spec, total):
     return pages
 
 
-def make_stamp(text, width, height):
+def make_stamp(text, width, height, font, size, margin_right, margin_top):
     buf = BytesIO()
     c = canvas.Canvas(buf, pagesize=(width, height))
-    c.setFont(FONT, FONT_SIZE)
-    c.drawRightString(width - MARGIN_RIGHT, height - MARGIN_TOP, text)
+    c.setFont(font, size)
+    # Place by the text's top edge so the margin is measured to the visible number
+    c.drawRightString(width - margin_right, height - margin_top - size * 0.72, text)
     c.save()
     buf.seek(0)
     return PdfReader(buf).pages[0]
 
 
-def number_pdf(src, dst, skip_spec, start_number, log):
+def number_pdf(src, dst, skip_spec, start_number, font, size, margin_right, margin_top, log):
     src, dst = Path(src), Path(dst)
     if not src.is_file():
         raise ValueError(f"Input file not found:\n{src}")
@@ -63,12 +72,12 @@ def number_pdf(src, dst, skip_spec, start_number, log):
 
     numbered = 0
     for i, page in enumerate(writer.pages):
-        page_no = i + 1
-        if page_no in skip:
+        if (i + 1) in skip:
             continue
         w = float(page.mediabox.width)
         h = float(page.mediabox.height)
-        page.merge_page(make_stamp(str(start_number + i), w, h))
+        stamp = make_stamp(str(start_number + i), w, h, font, size, margin_right, margin_top)
+        page.merge_page(stamp)
         numbered += 1
 
     with open(dst, "wb") as f:
@@ -84,8 +93,8 @@ class App(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title("PDF Page Numberer")
-        self.geometry("640x470")
-        self.minsize(540, 400)
+        self.geometry("660x560")
+        self.minsize(560, 500)
 
         ttk.Label(self, text="PDF Page Numberer", font=("Segoe UI", 16, "bold")).pack(anchor="w", padx=14, pady=(14, 0))
         ttk.Label(self, text="Adds a page number at the top right of each page.",
@@ -122,12 +131,37 @@ class App(tk.Tk):
         self.start_var = tk.StringVar(value="1")
         ttk.Entry(form, textvariable=self.start_var, width=8).grid(row=3, column=1, sticky="w", padx=8)
 
+        # Appearance group
+        look = ttk.LabelFrame(self, text="Appearance")
+        look.pack(fill="x", padx=14, pady=(10, 0))
+        look.columnconfigure(1, weight=1)
+
+        ttk.Label(look, text="Font:").grid(row=0, column=0, sticky="w", padx=8, pady=6)
+        self.font_var = tk.StringVar(value=DEFAULT_FONT)
+        ttk.Combobox(look, textvariable=self.font_var, values=list(FONTS.keys()),
+                     state="readonly", width=28).grid(row=0, column=1, sticky="w", padx=8)
+
+        ttk.Label(look, text="Size:").grid(row=1, column=0, sticky="w", padx=8, pady=6)
+        self.size_var = tk.StringVar(value=DEFAULT_SIZE)
+        ttk.Entry(look, textvariable=self.size_var, width=8).grid(row=1, column=1, sticky="w", padx=8)
+
+        ttk.Label(look, text="Right margin:").grid(row=2, column=0, sticky="w", padx=8, pady=6)
+        self.mr_var = tk.StringVar(value=DEFAULT_MARGIN_RIGHT)
+        ttk.Entry(look, textvariable=self.mr_var, width=8).grid(row=2, column=1, sticky="w", padx=8)
+
+        ttk.Label(look, text="Top margin:").grid(row=3, column=0, sticky="w", padx=8, pady=6)
+        self.mt_var = tk.StringVar(value=DEFAULT_MARGIN_TOP)
+        ttk.Entry(look, textvariable=self.mt_var, width=8).grid(row=3, column=1, sticky="w", padx=8)
+
+        ttk.Label(look, text="Size and margins are in points (72 points = 1 inch).",
+                  foreground="#777").grid(row=4, column=0, columnspan=2, sticky="w", padx=8, pady=(0, 6))
+
         self.btn = ttk.Button(self, text="Add Page Numbers", command=self.run)
         self.btn.pack(anchor="e", padx=14, pady=8)
 
         frame = ttk.Frame(self)
         frame.pack(fill="both", expand=True, padx=14, pady=(0, 14))
-        self.log_box = tk.Text(frame, height=8, state="disabled", wrap="word",
+        self.log_box = tk.Text(frame, height=6, state="disabled", wrap="word",
                                font=("Consolas", 9), bg="#f7f7f7", relief="solid", borderwidth=1)
         scroll = ttk.Scrollbar(frame, command=self.log_box.yview)
         self.log_box.configure(yscrollcommand=scroll.set)
@@ -137,6 +171,16 @@ class App(tk.Tk):
     @staticmethod
     def clean(path):
         return path.strip().strip('"').strip("'")
+
+    @staticmethod
+    def number(value, label, minimum=0, integer=False):
+        try:
+            n = int(value) if integer else float(value)
+        except ValueError:
+            raise ValueError(f"'{label}' must be a number.")
+        if n < minimum:
+            raise ValueError(f"'{label}' must be at least {minimum}.")
+        return n
 
     def browse_in(self):
         f = filedialog.askopenfilename(title="Select PDF", filetypes=[("PDF files", "*.pdf")])
@@ -174,12 +218,14 @@ class App(tk.Tk):
         try:
             if not src:
                 raise ValueError("Please choose a PDF file.")
-            try:
-                start = int(self.start_var.get().strip() or "1")
-            except ValueError:
-                raise ValueError("'First page no.' must be a whole number.")
+            start = self.number(self.start_var.get().strip() or "1", "First page no.", integer=True)
+            size = self.number(self.size_var.get().strip(), "Size", minimum=1)
+            mr = self.number(self.mr_var.get().strip(), "Right margin")
+            mt = self.number(self.mt_var.get().strip(), "Top margin")
+            font = FONTS[self.font_var.get()]
+
             self.log("Working...")
-            number_pdf(src, dst, self.skip_var.get(), start, self.log)
+            number_pdf(src, dst, self.skip_var.get(), start, font, size, mr, mt, self.log)
             messagebox.showinfo("PDF Page Numberer", "Done!")
         except Exception as e:
             self.log(f"ERROR: {e}")
